@@ -10,7 +10,7 @@ from gymnasium.spaces import Box
 from utils.datasets import Dataset
 
 
-class EpisodeMonitor(gymnasium.Wrapper):
+class EpisodeMonitor(gymnasium.Wrapper):  # 记录每个episode的信息
     """Environment wrapper to monitor episode statistics."""
 
     def __init__(self, env, filter_regexes=None):
@@ -57,16 +57,17 @@ class EpisodeMonitor(gymnasium.Wrapper):
         return self.env.reset(*args, **kwargs)
 
 
-class FrameStackWrapper(gymnasium.Wrapper):
+class FrameStackWrapper(gymnasium.Wrapper):  # 堆叠多帧观测
     """Environment wrapper to stack observations."""
 
     def __init__(self, env, num_stack):
-        super().__init__(env)
+        super().__init__(env)  # 这里会调用gymnasium.Wrapper.__init__，把 env 绑定到 self.env, 并继承 env.observation_space 和 env.action_space.
 
         self.num_stack = num_stack
-        self.frames = collections.deque(maxlen=num_stack)
+        self.frames = collections.deque(maxlen=num_stack)  # 双端队列
 
-        low = np.concatenate([self.observation_space.low] * num_stack, axis=-1)
+        # 生成合并帧后观测的取值范围
+        low = np.concatenate([self.observation_space.low] * num_stack, axis=-1)  # observation_space 是 observation 的取值范围
         high = np.concatenate([self.observation_space.high] * num_stack, axis=-1)
         self.observation_space = Box(low=low, high=high, dtype=self.observation_space.dtype)
 
@@ -84,11 +85,11 @@ class FrameStackWrapper(gymnasium.Wrapper):
 
     def step(self, action):
         ob, reward, terminated, truncated, info = self.env.step(action)
-        self.frames.append(ob)
+        self.frames.append(ob)  # 自动弹出最旧帧
         return self.get_observation(), reward, terminated, truncated, info
 
 
-def make_env_and_datasets(env_name, frame_stack=None, action_clip_eps=1e-5):
+def make_env_and_datasets(env_name, frame_stack=None, action_clip_eps=1e-5):  # 创建环境和数据集
     """Make offline RL environment and datasets.
 
     Args:
@@ -102,7 +103,7 @@ def make_env_and_datasets(env_name, frame_stack=None, action_clip_eps=1e-5):
 
     if 'singletask' in env_name:
         # OGBench.
-        env, train_dataset, val_dataset = ogbench.make_env_and_datasets(env_name)
+        env, train_dataset, val_dataset = ogbench.make_env_and_datasets(env_name)  # dataset包含的keys: observations, actions, rewards, terminals, timeouts
         eval_env = ogbench.make_env_and_datasets(env_name, env_only=True)
         env = EpisodeMonitor(env, filter_regexes=['.*privileged.*', '.*proprio.*'])
         eval_env = EpisodeMonitor(eval_env, filter_regexes=['.*privileged.*', '.*proprio.*'])
@@ -136,7 +137,7 @@ def make_env_and_datasets(env_name, frame_stack=None, action_clip_eps=1e-5):
     eval_env.reset()
 
     # Clip dataset actions.
-    if action_clip_eps is not None:
+    if action_clip_eps is not None: # 把数据集里的动作值裁剪到 [-1+eps, 1-eps] 范围内
         train_dataset = train_dataset.copy(
             add_or_replace=dict(actions=np.clip(train_dataset['actions'], -1 + action_clip_eps, 1 - action_clip_eps))
         )

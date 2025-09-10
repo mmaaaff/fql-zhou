@@ -77,7 +77,7 @@ class Dataset(FrozenDict):
                 # Use the initial state if the index is out of bounds.
                 cur_idxs = np.maximum(idxs - i, initial_state_idxs)
                 obs.append(jax.tree_util.tree_map(lambda arr: arr[cur_idxs], self['observations']))
-                if i != self.frame_stack - 1:
+                if i != self.frame_stack - 1:  # 添加next_obs
                     next_obs.append(jax.tree_util.tree_map(lambda arr: arr[cur_idxs], self['observations']))
             next_obs.append(jax.tree_util.tree_map(lambda arr: arr[idxs], self['next_observations']))
 

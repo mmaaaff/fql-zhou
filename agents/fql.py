@@ -22,18 +22,22 @@ class FQLAgent(flax.struct.PyTreeNode):
     def critic_loss(self, batch, grad_params, rng):
         """Compute the FQL critic loss."""
         rng, sample_rng = jax.random.split(rng)
+        # 下一时刻动作
         next_actions = self.sample_actions(batch['next_observations'], seed=sample_rng)
         next_actions = jnp.clip(next_actions, -1, 1)
 
-        next_qs = self.network.select('target_critic')(batch['next_observations'], actions=next_actions)
-        if self.config['q_agg'] == 'min':
+        # 目标 Q 值
+        next_qs = self.network.select('target_critic')(batch['next_observations'], actions=next_actions)  # size: (num_ensembles, batch_size)
+        if self.config['q_agg'] == 'min':  # 多个Q网络的预测，取最小或平均
             next_q = next_qs.min(axis=0)
         else:
             next_q = next_qs.mean(axis=0)
 
+        # TD Target
         target_q = batch['rewards'] + self.config['discount'] * batch['masks'] * next_q
-
+        # 当前 Q
         q = self.network.select('critic')(batch['observations'], actions=batch['actions'], params=grad_params)
+        # TD Error
         critic_loss = jnp.square(q - target_q).mean()
 
         return critic_loss, {
@@ -128,7 +132,7 @@ class FQLAgent(flax.struct.PyTreeNode):
             return self.total_loss(batch, grad_params, rng=rng)
 
         new_network, info = self.network.apply_loss_fn(loss_fn=loss_fn)
-        self.target_update(new_network, 'critic')
+        self.target_update(new_network, 'critic')  # 更新target_critic网络参数
 
         return self.replace(network=new_network, rng=new_rng), info
 
@@ -189,7 +193,7 @@ class FQLAgent(flax.struct.PyTreeNode):
         rng = jax.random.PRNGKey(seed)
         rng, init_rng = jax.random.split(rng, 2)
 
-        ex_times = ex_actions[..., :1]
+        ex_times = ex_actions[..., :1]  # 最后一维取第一个元素，导致从尺寸上看最后一维被压平
         ob_dims = ex_observations.shape[1:]
         action_dim = ex_actions.shape[-1]
 
@@ -230,12 +234,21 @@ class FQLAgent(flax.struct.PyTreeNode):
         if encoders.get('actor_bc_flow') is not None:
             # Add actor_bc_flow_encoder to ModuleDict to make it separately callable.
             network_info['actor_bc_flow_encoder'] = (encoders.get('actor_bc_flow'), (ex_observations,))
+        # 分离网络定义和参数
         networks = {k: v[0] for k, v in network_info.items()}
         network_args = {k: v[1] for k, v in network_info.items()}
 
-        network_def = ModuleDict(networks)
+        network_def = ModuleDict(networks)  # flax.linen.nn.Module类
         network_tx = optax.adam(learning_rate=config['lr'])
-        network_params = network_def.init(init_rng, **network_args)['params']
+        network_params = network_def.init(init_rng, **network_args)['params']  # network_def是个ModuleDict类，是nn.Module的子类，调用其init方法会调用其__call__方法，且name=None，FLax将在__call__的循环中自动推断每层参数，并返回一个键为param名，值为param值的字典
+        # nn.Module 类的init()方法会调用__call__()方法，并返回一个字典，类似：
+        # {
+        # 'params': {
+        #     'Dense_0': {'kernel': ..., 'bias': ...},
+        #     'Dense_1': {'kernel': ..., 'bias': ...},
+        # },
+        # 'batch_stats': {...},  # 如果有 BN 之类
+        # }
         network = TrainState.create(network_def, network_params, tx=network_tx)
 
         params = network.params
@@ -243,7 +256,7 @@ class FQLAgent(flax.struct.PyTreeNode):
 
         config['ob_dims'] = ob_dims
         config['action_dim'] = action_dim
-        return cls(rng, network=network, config=flax.core.FrozenDict(**config))
+        return cls(rng, network=network, config=flax.core.FrozenDict(**config))  # self.network 在此处注册
 
 
 def get_config():

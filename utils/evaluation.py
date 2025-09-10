@@ -73,7 +73,10 @@ def evaluate(
         while not done:
             action = actor_fn(observations=observation, temperature=eval_temperature)
             action = np.array(action)
+            if not np.all(np.isfinite(action)):
+                raise ValueError(f"动作非法，包含 NaN/Inf: {action}")
             action = np.clip(action, -1, 1)
+            # print(action)  # xxx
 
             next_observation, reward, terminated, truncated, info = env.step(action)
             done = terminated or truncated
@@ -94,7 +97,7 @@ def evaluate(
             add_to(traj, transition)
             observation = next_observation
         if i < num_eval_episodes:
-            add_to(stats, flatten(info))
+            add_to(stats, flatten(info))  # 每个episode结束后收集最后一步的info
             trajs.append(traj)
         else:
             renders.append(np.array(render))

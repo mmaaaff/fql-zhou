@@ -21,24 +21,25 @@ from utils.log_utils import CsvLogger, get_exp_name, get_flag_dict, get_wandb_vi
 
 FLAGS = flags.FLAGS
 
+# 运行/存储
 flags.DEFINE_string('run_group', 'Debug', 'Run group.')
 flags.DEFINE_integer('seed', 0, 'Random seed.')
 flags.DEFINE_string('env_name', 'cube-double-play-singletask-v0', 'Environment (dataset) name.')
 flags.DEFINE_string('save_dir', 'exp/', 'Save directory.')
 flags.DEFINE_string('restore_path', None, 'Restore path.')
 flags.DEFINE_integer('restore_epoch', None, 'Restore epoch.')
-
+# 训练步数/频率
 flags.DEFINE_integer('offline_steps', 1000000, 'Number of offline steps.')
 flags.DEFINE_integer('online_steps', 0, 'Number of online steps.')
 flags.DEFINE_integer('buffer_size', 2000000, 'Replay buffer size.')
 flags.DEFINE_integer('log_interval', 5000, 'Logging interval.')
 flags.DEFINE_integer('eval_interval', 100000, 'Evaluation interval.')
 flags.DEFINE_integer('save_interval', 1000000, 'Saving interval.')
-
+# 评估与视频
 flags.DEFINE_integer('eval_episodes', 50, 'Number of evaluation episodes.')
 flags.DEFINE_integer('video_episodes', 0, 'Number of video episodes for each task.')
 flags.DEFINE_integer('video_frame_skip', 3, 'Frame skip for videos.')
-
+# 数据处理
 flags.DEFINE_float('p_aug', None, 'Probability of applying image augmentation.')
 flags.DEFINE_integer('frame_stack', None, 'Number of frames to stack.')
 flags.DEFINE_integer('balanced_sampling', 0, 'Whether to use balanced sampling for online fine-tuning.')
@@ -49,7 +50,7 @@ config_flags.DEFINE_config_file('agent', 'agents/fql.py', lock_config=False)
 def main(_):
     # Set up logger.
     exp_name = get_exp_name(FLAGS.seed)
-    setup_wandb(project='fql', group=FLAGS.run_group, name=exp_name)
+    setup_wandb(project='fql', group=FLAGS.run_group, name=exp_name, mode="offline", wandb_output_dir=FLAGS.save_dir)
 
     FLAGS.save_dir = os.path.join(FLAGS.save_dir, wandb.run.project, FLAGS.run_group, exp_name)
     os.makedirs(FLAGS.save_dir, exist_ok=True)
@@ -112,7 +113,7 @@ def main(_):
 
     step = 0
     done = True
-    expl_metrics = dict()
+    expl_metrics = dict()  # 探索指标
     online_rng = jax.random.PRNGKey(FLAGS.seed)
     for i in tqdm.tqdm(range(1, FLAGS.offline_steps + FLAGS.online_steps + 1), smoothing=0.1, dynamic_ncols=True):
         if i <= FLAGS.offline_steps:
@@ -122,16 +123,17 @@ def main(_):
             if config['agent_name'] == 'rebrac':
                 agent, update_info = agent.update(batch, full_update=(i % config['actor_freq'] == 0))
             else:
-                agent, update_info = agent.update(batch)
+                agent, update_info = agent.update(batch)  # 梯度更新（包含 critic 和 actor）
         else:
             # Online fine-tuning.
+            # 第一步：采在线数据 (s, a, r, s')；第二步：从 replay buffer 中采 batch 更新网络
             online_rng, key = jax.random.split(online_rng)
 
             if done:
                 step = 0
                 ob, _ = env.reset()
 
-            action = agent.sample_actions(observations=ob, temperature=1, seed=key)
+            action = agent.sample_actions(observations=ob, temperature=1, seed=key)  # 一步采样动作
             action = np.array(action)
 
             next_ob, reward, terminated, truncated, info = env.step(action.copy())
@@ -143,7 +145,7 @@ def main(_):
                 # Adjust reward for D4RL antmaze.
                 reward = reward - 1.0
 
-            replay_buffer.add_transition(
+            replay_buffer.add_transition(  # (s, a, r, s')  # replay buffer容量有一个最大值，当达到最大值时，会覆盖最早的数据
                 dict(
                     observations=ob,
                     actions=action,
