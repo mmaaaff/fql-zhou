@@ -1,3 +1,4 @@
-- 新增agent: ./agents/fql_ppo.py
+- 新增agent: agents/fql_ppo.py
 - 对应训练脚本main_fql_ppo.py
 - networks中新增GenPo架构ActorVectorField_revertible
+- compute_GAE等PPO相关功能实现位于utils/ppo_utils.py
