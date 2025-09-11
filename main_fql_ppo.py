@@ -19,6 +19,8 @@ from utils.evaluation import evaluate, flatten
 from utils.flax_utils import restore_agent, save_agent
 from utils.log_utils import CsvLogger, get_exp_name, get_flag_dict, get_wandb_video, setup_wandb
 
+import time
+
 FLAGS = flags.FLAGS
 
 # 运行/存储
@@ -37,7 +39,7 @@ flags.DEFINE_integer('log_interval_offline', 5000, 'Logging interval for offline
 flags.DEFINE_integer('eval_interval', 5000, 'Evaluation interval.')
 flags.DEFINE_integer('eval_interval_offline', 100000, 'Evaluation interval for offline training.')
 flags.DEFINE_integer('save_interval', 50000, 'Saving interval.')
-flags.DEFINE_integer('save_interval_offline', 200000, 'Saving interval for offline training.')
+flags.DEFINE_integer('save_interval_offline', 100000, 'Saving interval for offline training.')
 flags.DEFINE_integer('ppo_epochs', 4, 'Number of PPO epochs per rollout.')
 flags.DEFINE_integer('minibatch_size', 256, 'Minibatch size for PPO updates.')
 # 评估与视频
@@ -116,12 +118,12 @@ def collect_rollout(agent, env, rollout_length, rng, frame_stack=None, p_aug=Non
         log_prob = float(log_prob[0])
         
         # 计算state value
-        value = float(agent.network.select('value')(current_obs[None]).squeeze())
+        value = float(agent.value_infer(current_obs[None]).squeeze())
         
         # 环境交互
         next_obs, reward, terminated, truncated, info = env.step(agent.merge_actions(compound_action).copy())
         done = terminated or truncated
-        
+
         # D4RL antmaze reward adjustment
         if 'antmaze' in FLAGS.env_name and (
             'diverse' in FLAGS.env_name or 'play' in FLAGS.env_name or 'umaze' in FLAGS.env_name
@@ -152,14 +154,11 @@ def collect_rollout(agent, env, rollout_length, rng, frame_stack=None, p_aug=Non
         
         # 更新episode统计
         current_episode_reward += reward
-        # print('reward = ', reward)  # xxx
-        # print('compound_action = ', compound_action)  # xxx
-        # print('current_episode_reward = ', current_episode_reward)  # xxx
         current_episode_length += 1
         
         # 处理episode结束
         if done:
-            # print('final current_episode_reward = ', current_episode_reward)  # xxx
+            print('final current_episode_reward = ', current_episode_reward)  # xxx
             episode_rewards.append(current_episode_reward)
             episode_lengths.append(current_episode_length)
             current_episode_reward = 0
@@ -216,6 +215,8 @@ def collect_rollout(agent, env, rollout_length, rng, frame_stack=None, p_aug=Non
         episode_metrics['episode_length_mean'] = np.mean(episode_lengths)
         episode_metrics['episode_length_std'] = np.std(episode_lengths)
         episode_metrics['num_episodes'] = len(episode_rewards)
+
+    print('episode_lengths', episode_lengths)  # xxx
     
     return rollout_data, episode_metrics
 
@@ -397,6 +398,30 @@ def main(_):
     log_nums = 0
     save_nums = 0
     for rollout_idx in tqdm.tqdm(range(total_rollouts), smoothing=0.1, dynamic_ncols=True):
+        # Evaluate agent.
+        if FLAGS.eval_interval != 0 and (total_env_steps // FLAGS.eval_interval > eval_nums or rollout_idx == 0):
+            eval_nums += 1
+            renders = []
+            eval_metrics = {}
+            eval_info, trajs, cur_renders = evaluate(
+                agent=agent,
+                env=eval_env,
+                config=config,
+                num_eval_episodes=FLAGS.eval_episodes,
+                num_video_episodes=FLAGS.video_episodes,
+                video_frame_skip=FLAGS.video_frame_skip,
+            )
+            renders.extend(cur_renders)
+            for k, v in eval_info.items():
+                eval_metrics[f'online_evaluation/{k}'] = v
+
+            if FLAGS.video_episodes > 0:
+                video = get_wandb_video(renders=renders)
+                eval_metrics['video'] = video
+
+            wandb.log(eval_metrics, step=total_env_steps)
+            eval_logger.log(eval_metrics, step=total_env_steps)
+
         # 收集rollout
         rollout_rng, collect_rng = jax.random.split(rollout_rng)
         rollout_data, episode_metrics = collect_rollout(
@@ -428,30 +453,7 @@ def main(_):
             last_time = time.time()
             wandb.log(train_metrics, step=total_env_steps)
             train_logger.log(train_metrics, step=total_env_steps)
-
-        # Evaluate agent.
-        if FLAGS.eval_interval != 0 and (total_env_steps // FLAGS.eval_interval > eval_nums or rollout_idx == 0):
-            eval_nums += 1
-            renders = []
-            eval_metrics = {}
-            eval_info, trajs, cur_renders = evaluate(
-                agent=agent,
-                env=eval_env,
-                config=config,
-                num_eval_episodes=FLAGS.eval_episodes,
-                num_video_episodes=FLAGS.video_episodes,
-                video_frame_skip=FLAGS.video_frame_skip,
-            )
-            renders.extend(cur_renders)
-            for k, v in eval_info.items():
-                eval_metrics[f'online_evaluation/{k}'] = v
-
-            if FLAGS.video_episodes > 0:
-                video = get_wandb_video(renders=renders)
-                eval_metrics['video'] = video
-
-            wandb.log(eval_metrics, step=total_env_steps)
-            eval_logger.log(eval_metrics, step=total_env_steps)
+                    
 
         # Save agent.
         if FLAGS.save_interval != 0 and (total_env_steps // FLAGS.save_interval > save_nums):

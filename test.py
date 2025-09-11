@@ -337,8 +337,7 @@ def main(_):
     )
 
     # Restore agent.
-    if FLAGS.restore_path is not None:
-        agent = restore_agent(agent, FLAGS.restore_path, FLAGS.restore_epoch)
+    agent = restore_agent(agent, FLAGS.restore_path, FLAGS.restore_epoch)
 
     eval_info, trajs, cur_renders = evaluate(
         agent=agent,
@@ -348,6 +347,8 @@ def main(_):
         num_video_episodes=FLAGS.video_episodes,
         video_frame_skip=FLAGS.video_frame_skip,
     )
+
+    
 
 
 if __name__ == '__main__':

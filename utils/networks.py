@@ -308,11 +308,11 @@ class ActorVectorField_revertible(nn.Module):
         if seed is None:
             seed = jax.random.PRNGKey(0)
 
-        noises = jax.random.normal(seed, (*observations.shape[:-1], self.action_dim))
+        noises = jax.random.normal(seed, (*observations.shape[:-1], self.action_dim * 2))
         compound_actions, log_det_jacobian = self._forward(observations, noises, flow_steps, is_encoded)
 
         # 计算log概率：标准正态分布的log概率 + 雅可比行列式的对数
-        log_prob_noise = -0.5 * jnp.sum(noises ** 2, axis=-1) - 0.5 * self.action_dim * jnp.log(2 * jnp.pi)
+        log_prob_noise = -0.5 * jnp.sum(noises ** 2, axis=-1) - 0.5 * self.action_dim * 2 * jnp.log(2 * jnp.pi)
         # 使用变量变换公式：log p(a) = log p(z) - log |det J|, J = da/dz
         logprobs = log_prob_noise - log_det_jacobian.squeeze(-1)
 
@@ -357,7 +357,7 @@ class ActorVectorField_revertible(nn.Module):
         noises, log_det_jacobian = self._inverse(observations, compound_actions, is_encoded)
         
         # 计算标准正态分布的log概率
-        log_prob_noise = -0.5 * jnp.sum(noises ** 2, axis=-1) - 0.5 * self.action_dim * jnp.log(2 * jnp.pi)
+        log_prob_noise = -0.5 * jnp.sum(noises ** 2, axis=-1) - 0.5 * self.action_dim * 2 * jnp.log(2 * jnp.pi)
         
         # 使用变量变换公式：log p(a) = log p(z) + log |det J|, J = dz/da
         logprobs = log_prob_noise + log_det_jacobian.squeeze(-1)
@@ -381,8 +381,8 @@ class ActorVectorField_revertible(nn.Module):
         if not is_encoded and self.encoder is not None:
             observations = self.encoder(observations)
             
-        actions = noises
-        actions_dummy = jnp.copy(actions)
+        actions = noises[..., :self.action_dim]
+        actions_dummy = noises[..., self.action_dim:]
         
         # 使用affine coupling layers求解flow，同时计算Jacobian行列式
         log_det_jacobians = jnp.zeros((*observations.shape[:-1], 1))
@@ -403,17 +403,6 @@ class ActorVectorField_revertible(nn.Module):
             
             # 更新雅可比行列式
             log_det_jacobians = log_det_jacobians + jnp.log(self.p_mix) + jnp.log(self.p_mix)
-        
-        # 使用tanh映射到有效范围
-        # actions_tanh = jnp.tanh(actions)
-        # actions_dummy_tanh = jnp.tanh(actions_dummy)
-        
-        # # tanh变换的雅可比行列式
-        # log_det_tanh = jnp.sum(jnp.log(1 - actions_tanh ** 2), axis=-1, keepdims=True) + \
-        #                jnp.sum(jnp.log(1 - actions_dummy_tanh ** 2), axis=-1, keepdims=True)
-        # log_det_jacobians = log_det_jacobians + log_det_tanh
-
-        # compound_actions = jnp.concatenate([actions_tanh, actions_dummy_tanh], axis=-1)
 
         compound_actions = jnp.concatenate([actions, actions_dummy], axis=-1)
 
@@ -471,6 +460,6 @@ class ActorVectorField_revertible(nn.Module):
             actions = actions - vels / self.flow_steps
         
         # 计算平均作为latent
-        latent = (actions + actions_dummy) / 2.0
+        latent = jnp.concatenate([actions, actions_dummy], axis=-1)
         
         return latent, log_det_jacobians

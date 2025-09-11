@@ -96,6 +96,7 @@ def evaluate(
             )
             add_to(traj, transition)
             observation = next_observation
+        # print('\n', len(traj['observation']), '\n')  # xxx
         if i < num_eval_episodes:
             add_to(stats, flatten(info))  # 每个episode结束后收集最后一步的info
             trajs.append(traj)

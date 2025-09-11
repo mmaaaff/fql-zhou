@@ -377,6 +377,10 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
             actions = jnp.clip(actions, -1, 1)
         return actions
 
+    @jax.jit
+    def value_infer(self, observations):
+        return self.network.select('value')(observations)
+
 
     @classmethod
     def create(
@@ -492,12 +496,11 @@ def get_config():
             p_mix=0.93,  # Flow混合程度
             
             # 训练参数  
-            lr=3e-4,  # 学习率
+            lr=1e-5,  # 学习率
             batch_size=256,  # 批次大小
             
             # PPO参数
             clip_epsilon=0.2,  # PPO clip参数
-            entropy_coef=0.01,  # 熵正则化系数
             value_loss_coef=0.5,  # 价值损失系数
             gae_lambda=0.95,  # GAE参数
             
