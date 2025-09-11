@@ -5,6 +5,7 @@
 
 import jax
 import jax.numpy as jnp
+import optax
 
 
 def compute_gae(rewards, values, next_values, dones, gamma=0.99, gae_lambda=0.95):
@@ -80,6 +81,11 @@ def compute_ppo_loss(log_probs, old_log_probs, advantages, clip_epsilon=0.2):
     return ppo_loss, clip_info
 
 
+def compute_entropy_loss(log_probs, old_log_probs):
+    ratio = jnp.exp(log_probs - old_log_probs)
+    entropy_loss = jnp.mean(log_probs * ratio)
+    return entropy_loss
+
 
 def compute_value_loss(predicted_values, target_returns, value_loss_coef=0.5):
     """计算价值函数损失。
@@ -135,3 +141,26 @@ def compute_explained_variance(y_pred, y_true):
     """
     var_y = jnp.var(y_true)
     return 1 - jnp.var(y_true - y_pred) / (var_y + 1e-8)
+
+
+class ManualLRWrapper:
+    def __init__(self, opt_fn, lr=1e-3):
+        """
+        优化器的wrapper, 用这个wrapper包装学习率后, 可以方便地手动修改学习率
+        opt_fn: 一个返回 optax 优化器的函数，比如 optax.adam、optax.sgd
+        """
+        self.lr = lr
+        self.opt_fn = opt_fn
+        # 使用 inject_hyperparams 包装
+        self.opt = optax.inject_hyperparams(opt_fn)(learning_rate=self.lr)
+
+    def init(self, params):
+        return self.opt.init(params)
+
+    def update(self, grads, opt_state, params):
+        # 每次 update 时，用当前 self.lr 覆盖
+        return self.opt.update(
+            grads, opt_state, params,
+            hyperparams={"learning_rate": self.lr}
+        )
+

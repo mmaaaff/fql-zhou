@@ -19,8 +19,10 @@ from utils.networks import ActorVectorField_revertible, Value
 from utils.ppo_utils import (
     compute_gae, 
     compute_ppo_loss, 
+    compute_entropy_loss,
     compute_value_loss,
-    normalize_advantages
+    normalize_advantages,
+    ManualLRWrapper
 )
 
 class FQLPPOAgent(flax.struct.PyTreeNode):
@@ -115,7 +117,7 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         
         return value_loss, value_info
 
-    def ppo_loss(self, batch, grad_params):  # online
+    def actor_loss(self, batch, grad_params, entropy_coef=0.005, rng=None):  # online
         """计算PPO策略损失，包括clip objective和熵正则化。
         
         实现PPO的核心损失函数"""
@@ -134,14 +136,37 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
             batch['advantages'],
             self.config['clip_epsilon']
         )
+
+        # Entropy loss
+        entropy_loss = compute_entropy_loss(current_log_probs, batch['old_log_probs'])
+
+        total_loss = ppo_clip_loss + entropy_coef * entropy_loss
         
         # 合并统计信息
         info = {
             'ppo_loss': ppo_clip_loss,
+            'entropy_loss': entropy_loss,
             **clip_info
         }
         
-        return ppo_clip_loss, info
+        return total_loss, info
+
+    def compression_loss(self, batch, grad_params, rng):  # online
+        """计算压缩损失，用于维持双action的接近性。"""
+        compound_actions, _ = self.network.select('flow_policy')(
+            batch['observations'],
+            params=grad_params,
+            sample_actions=True,
+            seed=rng,
+            merge=False
+        )
+        action_x = compound_actions[..., :compound_actions.shape[-1] // 2]
+        action_y = compound_actions[..., compound_actions.shape[-1] // 2:]
+        compression_loss = jnp.mean((action_x - action_y) ** 2)
+        info = {
+            'compression_loss': compression_loss,
+        }
+        return compression_loss, info
 
     def flow_loss(self, batch, grad_params, rng, Q_coef=1.0):  # offline
         """计算flow matching损失，用于训练normalizing flow。
@@ -216,7 +241,7 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         """
         info = {}
         rng = rng if rng is not None else self.rng
-        rng, critic_rng, flow_rng = jax.random.split(rng, 3)
+        rng, critic_rng, flow_rng, compression_rng = jax.random.split(rng, 4)
         
         # Q-learning损失
         critic_loss, critic_info = self.critic_loss(batch, grad_params, critic_rng)
@@ -228,8 +253,13 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         for k, v in flow_info.items():
             info[f'flow/{k}'] = v
 
+        # Compression损失
+        compression_loss, compression_info = self.compression_loss(batch, grad_params, compression_rng)
+        for k, v in compression_info.items():
+            info[f'compression/{k}'] = v
+
         # 组合总损失
-        total_loss = critic_loss + flow_loss        
+        total_loss = critic_loss + flow_loss + self.config['compress_coef'] * compression_loss
         info['total_loss'] = total_loss
         return total_loss, info
 
@@ -241,24 +271,24 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         """
         info = {}
         rng = rng if rng is not None else self.rng
-        rng, critic_rng = jax.random.split(rng, 2)
+        rng, critic_rng, actor_rng, compression_rng = jax.random.split(rng, 4)
 
-        # Q-learning损失
-        critic_loss, critic_info = self.critic_loss(batch, grad_params, critic_rng)
-        for k, v in critic_info.items():
-            info[f'critic/{k}'] = v
-        
         # 价值函数损失
         value_loss, value_info = self.value_loss(batch, grad_params)
         for k, v in value_info.items():
             info[f'value/{k}'] = v
 
-        # PPO策略损失
-        ppo_loss, ppo_info = self.ppo_loss(batch, grad_params)
-        for k, v in ppo_info.items():
-            info[f'ppo/{k}'] = v
+        # Actor策略损失
+        actor_loss, actor_info = self.actor_loss(batch, grad_params, self.config['entropy_coef'], actor_rng)
+        for k, v in actor_info.items():
+            info[f'actor/{k}'] = v
 
-        total_loss = critic_loss + value_loss + ppo_loss
+        # Compression损失
+        compression_loss, compression_info = self.compression_loss(batch, grad_params, compression_rng)
+        for k, v in compression_info.items():
+            info[f'compression/{k}'] = v
+
+        total_loss = value_loss + actor_loss + self.config['compress_coef'] * compression_loss
         info['total_loss'] = total_loss
         return total_loss, info
 
@@ -378,6 +408,14 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         return actions
 
     @jax.jit
+    def compute_log_probs(self, observations, actions):
+        return self.network.select('flow_policy')(
+            observations,
+            compute_logprobs=True,
+            compound_actions=actions
+        )
+
+    @jax.jit
     def value_infer(self, observations):
         return self.network.select('value')(observations)
 
@@ -453,13 +491,9 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         network_args = {k: v[1] for k, v in network_info.items()}
 
         network_def = ModuleDict(networks)
-        schedule = optax.linear_schedule(
-            init_value=3e-4,
-            end_value=1e-5,
-            transition_steps=200000
-        )
-        network_tx = optax.adam(learning_rate=config['lr'])
-        # network_tx = optax.chain(optax.clip(15.0), optax.adam(learning_rate=config['lr']))
+        # network_tx = optax.adam(learning_rate=config['lr'])
+        # network_tx = optax.inject_hyperparams(optax.adam)(learning_rate=config['lr'])
+        network_tx = ManualLRWrapper(optax.adam, lr=config['lr'])  # 使用包装过的优化器，可以随时调整学习率
         network_params = network_def.init(init_rng, **network_args)['params']
         network = TrainState.create(network_def, network_params, tx=network_tx)
 
@@ -494,15 +528,18 @@ def get_config():
             layer_norm=True,  # 是否使用layer normalization
             actor_layer_norm=False,  # Actor是否使用layer normalization
             p_mix=0.93,  # Flow混合程度
+            compress_coef=0.005,  # 维持双action的接近性
             
             # 训练参数  
-            lr=1e-5,  # 学习率
+            lr=3e-4,  # 学习率
             batch_size=256,  # 批次大小
             
             # PPO参数
             clip_epsilon=0.2,  # PPO clip参数
             value_loss_coef=0.5,  # 价值损失系数
             gae_lambda=0.95,  # GAE参数
+            entropy_coef=0.005,  # 熵正则化系数
+            desired_KL=0.01,  # 期望KL值
             
             # Q-learning参数
             discount=0.99,  # 折扣因子

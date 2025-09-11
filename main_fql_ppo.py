@@ -36,9 +36,9 @@ flags.DEFINE_integer('online_steps', 1000000, 'Total number of training steps.')
 flags.DEFINE_integer('rollout_length', 2048, 'Length of each rollout for PPO.')
 flags.DEFINE_integer('log_interval', 5000, 'Logging interval.')
 flags.DEFINE_integer('log_interval_offline', 5000, 'Logging interval for offline training.')
-flags.DEFINE_integer('eval_interval', 5000, 'Evaluation interval.')
+flags.DEFINE_integer('eval_interval', 100000, 'Evaluation interval.')
 flags.DEFINE_integer('eval_interval_offline', 100000, 'Evaluation interval for offline training.')
-flags.DEFINE_integer('save_interval', 50000, 'Saving interval.')
+flags.DEFINE_integer('save_interval', 100000, 'Saving interval.')
 flags.DEFINE_integer('save_interval_offline', 100000, 'Saving interval for offline training.')
 flags.DEFINE_integer('ppo_epochs', 4, 'Number of PPO epochs per rollout.')
 flags.DEFINE_integer('minibatch_size', 256, 'Minibatch size for PPO updates.')
@@ -269,6 +269,7 @@ def update_agent_with_rollout(agent, rollout_data, config, rng):
     all_metrics = {}
     
     # 多个epoch的PPO更新
+    print('\nlr = ', agent.network.tx.lr,'\n')  # xxx
     for epoch in tqdm.tqdm(range(FLAGS.ppo_epochs), desc="PPO Epochs", leave=False):
         # 随机打乱数据
         indices = np.random.permutation(rollout_length)
@@ -281,7 +282,16 @@ def update_agent_with_rollout(agent, rollout_data, config, rng):
             
             # 构造minibatch
             minibatch = {k: v[batch_indices] for k, v in train_data.items()}
-            
+
+            # 自适应调整学习率
+            current_log_probs = agent.compute_log_probs(minibatch['observations'], minibatch['actions'])
+            KL = float(np.mean(minibatch['old_log_probs'] - np.array(current_log_probs)))
+            if KL > 1.5 * config['desired_KL']:
+                new_lr = agent.network.tx.lr * 0.9
+            elif KL < 0.5 * config['desired_KL']:
+                new_lr = agent.network.tx.lr * 1.1
+            agent.network.tx.lr = min(max(new_lr, 1e-6), 1e-3)
+
             # 更新agent
             rng, update_rng = jax.random.split(rng)
             agent, update_info = agent.update_online(minibatch)
@@ -453,7 +463,7 @@ def main(_):
             last_time = time.time()
             wandb.log(train_metrics, step=total_env_steps)
             train_logger.log(train_metrics, step=total_env_steps)
-                    
+
 
         # Save agent.
         if FLAGS.save_interval != 0 and (total_env_steps // FLAGS.save_interval > save_nums):

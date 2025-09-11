@@ -12,14 +12,14 @@ python main_fql_ppo.py \
   --env_name=antsoccer-arena-navigate-singletask-v0 \
   --offline_steps=0 \
   --online_steps=500000 \
-  --rollout_length=20000 \
-  --ppo_epochs=4 \
+  --rollout_length=10000 \
+  --ppo_epochs=10 \
   --minibatch_size=256 \
-  --eval_episodes=50 \
+  --eval_episodes=5 \
   --agent.discount=0.995 \
   --agent.alpha=10 \
-  --restore_path=/root/blimber/flowq/fql/exp/fql_ppo/Debug/sd000_20250910_152927 \
-  --restore_epoch=1000000
+#   --restore_path=/root/blimber/flowq/fql/exp/fql_ppo/Debug/sd000_20250910_152927 \
+#   --restore_epoch=1000000
 
 # test
 # python test.py \
@@ -31,7 +31,7 @@ python main_fql_ppo.py \
 #   --restore_epoch=1000000
 
 # FQL on OGBench antsoccer-arena (offline RL)
-# python main.py --env_name=antsoccer-arena-navigate-singletask-v0 --agent.discount=0.995 --agent.alpha=10 #--eval_episodes=5 --offline_steps=10000 --online_steps=10000
+# python main.py --env_name=antsoccer-arena-navigate-singletask-v0 --agent.discount=0.995 --agent.alpha=10 --offline_steps=1000000 --online_steps=1000000 #--eval_episodes=5 --offline_steps=10000 --online_steps=10000
 
 # # FQL on OGBench visual-cube-single (offline RL)
 # python main.py --env_name=visual-cube-single-play-singletask-task1-v0 --offline_steps=500000 --agent.alpha=300 --agent.encoder=impala_small --p_aug=0.5 --frame_stack=3
