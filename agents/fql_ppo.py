@@ -552,7 +552,7 @@ def get_config():
             lr=1e-6,  # 学习率
             lr_value=3e-4,  # 价值网络学习率
             batch_size=256,  # 批次大小
-            grad_norm=None,  # 梯度范数
+            grad_norm=1.0,  # 梯度范数
             
             # PPO参数
             clip_epsilon=0.2,  # PPO clip参数
