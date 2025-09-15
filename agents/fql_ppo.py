@@ -263,6 +263,16 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         info['total_loss'] = total_loss
         return total_loss, info
 
+
+    @jax.jit
+    def total_loss_value(self, batch, grad_params):
+        """计算value网络损失。"""
+        info = {}
+        value_loss, value_info = self.value_loss(batch, grad_params)
+        for k, v in value_info.items():
+            info[f'value/{k}'] = v
+        return value_loss, info
+
     @jax.jit
     def total_loss_online(self, batch, grad_params, rng=None):
         """计算online总损失。
@@ -328,7 +338,7 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         def loss_fn(grad_params):
             return self.total_loss_offline(batch, grad_params, rng=rng)
 
-        new_network, info = self.network.apply_loss_fn(loss_fn=loss_fn)
+        new_network, info = self.network.apply_loss_fn(loss_fn=loss_fn, grad_normalize=self.config['grad_norm'])
         
         # 更新目标网络
         self.target_update(new_network, 'critic')
@@ -354,12 +364,17 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         def loss_fn(grad_params):
             return self.total_loss_online(batch, grad_params, rng=rng)
 
-        new_network, info = self.network.apply_loss_fn(loss_fn=loss_fn)
-        
-        # 更新目标网络
-        self.target_update(new_network, 'critic')
+        new_network, info = self.network.apply_loss_fn(loss_fn=loss_fn, grad_normalize=self.config['grad_norm'])
 
         return self.replace(network=new_network, rng=new_rng), info
+
+    @jax.jit
+    def update_value(self, batch):
+        """仅更新Value network"""
+        def loss_fn(grad_params):
+            return self.total_loss_value(batch, grad_params)
+        new_network, info = self.network.apply_loss_fn(loss_fn=loss_fn, grad_normalize=self.config['grad_norm'])
+        return self.replace(network=new_network), info
 
     # Sample actions with logprobs
     @jax.jit
@@ -491,10 +506,13 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         network_args = {k: v[1] for k, v in network_info.items()}
 
         network_def = ModuleDict(networks)
-        # network_tx = optax.adam(learning_rate=config['lr'])
-        # network_tx = optax.inject_hyperparams(optax.adam)(learning_rate=config['lr'])
-        network_tx = ManualLRWrapper(optax.adam, lr=config['lr'])  # 使用包装过的优化器，可以随时调整学习率
+        # if config['adaptive_lr']:
+        #     network_tx = ManualLRWrapper(optax.adam, lr=config['lr'])
+        # else:
+        #     network_tx = optax.adam(learning_rate=config['lr_value'])
+        network_tx = optax.adam(learning_rate=config['lr'] * 10)
         network_params = network_def.init(init_rng, **network_args)['params']
+        # todo: network = TrainState.create(network_def, network_params, tx=network_tx, grad_normalize=config['grad_norm'])
         network = TrainState.create(network_def, network_params, tx=network_tx)
 
         # 初始化目标网络
@@ -528,18 +546,21 @@ def get_config():
             layer_norm=True,  # 是否使用layer normalization
             actor_layer_norm=False,  # Actor是否使用layer normalization
             p_mix=0.93,  # Flow混合程度
-            compress_coef=0.005,  # 维持双action的接近性
+            compress_coef=0.01,  # 维持双action的接近性
             
             # 训练参数  
-            lr=3e-4,  # 学习率
+            lr=1e-6,  # 学习率
+            lr_value=3e-4,  # 价值网络学习率
             batch_size=256,  # 批次大小
+            grad_norm=None,  # 梯度范数
             
             # PPO参数
             clip_epsilon=0.2,  # PPO clip参数
-            value_loss_coef=0.5,  # 价值损失系数
+            value_loss_coef=1,  # 价值损失系数
             gae_lambda=0.95,  # GAE参数
-            entropy_coef=0.005,  # 熵正则化系数
+            entropy_coef=0.0005,  # 熵正则化系数
             desired_KL=0.01,  # 期望KL值
+            adaptive_lr=True,  # PPO时是否依据KL散度自适应调整学习率
             
             # Q-learning参数
             discount=0.99,  # 折扣因子

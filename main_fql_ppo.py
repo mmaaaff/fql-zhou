@@ -6,6 +6,8 @@ import random
 import time
 
 import jax
+import optax
+from flax.traverse_util import flatten_dict, unflatten_dict
 import numpy as np
 import tqdm
 import wandb
@@ -18,6 +20,7 @@ from utils.datasets import Dataset, ReplayBuffer
 from utils.evaluation import evaluate, flatten
 from utils.flax_utils import restore_agent, save_agent
 from utils.log_utils import CsvLogger, get_exp_name, get_flag_dict, get_wandb_video, setup_wandb
+from utils.ppo_utils import ManualLRWrapper
 
 import time
 
@@ -32,6 +35,7 @@ flags.DEFINE_string('restore_path', None, 'Restore path.')
 flags.DEFINE_integer('restore_epoch', None, 'Restore epoch.')
 # 训练步数/频率
 flags.DEFINE_integer('offline_steps', 1000000, 'Total number of offline steps.')
+flags.DEFINE_integer('value_steps', 200000, 'Number of steps for value network training before online training starts.')
 flags.DEFINE_integer('online_steps', 1000000, 'Total number of training steps.')
 flags.DEFINE_integer('rollout_length', 2048, 'Length of each rollout for PPO.')
 flags.DEFINE_integer('log_interval', 5000, 'Logging interval.')
@@ -221,7 +225,7 @@ def collect_rollout(agent, env, rollout_length, rng, frame_stack=None, p_aug=Non
     return rollout_data, episode_metrics
 
 
-def update_agent_with_rollout(agent, rollout_data, config, rng):
+def update_agent_with_rollout(agent, rollout_data, config, rng, value_only=False, agent_txs=None):
     """使用rollout数据进行PPO更新。
     
     Args:
@@ -229,7 +233,7 @@ def update_agent_with_rollout(agent, rollout_data, config, rng):
         rollout_data: rollout数据
         config: 配置参数
         rng: 随机数生成器
-        
+        value_only: 是否仅更新value network
     Returns:
         updated_agent: 更新后的agent
         train_metrics: 训练指标
@@ -269,7 +273,7 @@ def update_agent_with_rollout(agent, rollout_data, config, rng):
     all_metrics = {}
     
     # 多个epoch的PPO更新
-    print('\nlr = ', agent.network.tx.lr,'\n')  # xxx
+    # print('\nlr = ', agent.network.tx.lr,'\n')  # xxx
     for epoch in tqdm.tqdm(range(FLAGS.ppo_epochs), desc="PPO Epochs", leave=False):
         # 随机打乱数据
         indices = np.random.permutation(rollout_length)
@@ -284,24 +288,63 @@ def update_agent_with_rollout(agent, rollout_data, config, rng):
             minibatch = {k: v[batch_indices] for k, v in train_data.items()}
 
             # 自适应调整学习率
-            current_log_probs = agent.compute_log_probs(minibatch['observations'], minibatch['actions'])
-            KL = float(np.mean(minibatch['old_log_probs'] - np.array(current_log_probs)))
-            if KL > 1.5 * config['desired_KL']:
-                new_lr = agent.network.tx.lr * 0.9
-            elif KL < 0.5 * config['desired_KL']:
-                new_lr = agent.network.tx.lr * 1.1
-            agent.network.tx.lr = min(max(new_lr, 1e-6), 1e-3)
+            if config['adaptive_lr']:
+                current_log_probs = agent.compute_log_probs(minibatch['observations'], minibatch['actions'])
+                KL = float(np.mean(minibatch['old_log_probs'] - np.array(current_log_probs)))
+                if KL > 1.5 * config['desired_KL']:
+                    new_lr = agent_txs['actor'].lr * 0.9
+                elif KL < 0.5 * config['desired_KL']:
+                    new_lr = agent_txs['actor'].lr * 1.1
+                agent_txs['actor'].lr = min(max(new_lr, 1e-7), 1e-5)
 
             # 更新agent
             rng, update_rng = jax.random.split(rng)
-            agent, update_info = agent.update_online(minibatch)
+            if value_only:
+                agent, update_info = agent.update_value(minibatch)
+            else:
+                agent, update_info = agent.update_online(minibatch)
             
             # 累积metrics（只保存最后一次更新的metrics）
             if start_idx + FLAGS.minibatch_size >= rollout_length:
                 all_metrics.update(update_info)
+            
+            all_metrics['lr'] = agent_txs['actor'].lr
+            all_metrics['KL'] = KL
     
     return agent, all_metrics
 
+def reset_tx(agent, config):
+    txs = {
+        'value': optax.adam(learning_rate=config['lr_value']),
+        'actor': ManualLRWrapper(optax.adam, lr=config['lr']),
+        'other': optax.adam(learning_rate=config['lr_value']),
+        # 如需冻结 target_critic，可加：
+        # 'frozen': optax.set_to_zero(),
+    }
+
+    params = agent.network.params
+    flat = flatten_dict(params, sep='/')
+
+    labels_flat = {}
+    for k in flat.keys():
+        root = k.split('/')[0]
+        if root == 'modules_value':
+            labels_flat[k] = 'value'
+        elif root == 'modules_flow_policy':
+            labels_flat[k] = 'actor'
+        # elif root == 'modules_target_critic':
+        #     labels_flat[k] = 'frozen'
+        else:
+            labels_flat[k] = 'other'
+
+    param_labels = unflatten_dict({tuple(k.split('/')): v for k, v in labels_flat.items()})
+    new_tx = optax.multi_transform(txs, param_labels)
+
+    new_network = agent.network.replace(
+        tx=new_tx,
+        opt_state=new_tx.init(agent.network.params),
+    )
+    return agent.replace(network=new_network), txs
 
 def main(_):
     # Set up logger.
@@ -351,18 +394,12 @@ def main(_):
     if FLAGS.restore_path is not None:
         agent = restore_agent(agent, FLAGS.restore_path, FLAGS.restore_epoch)
 
+
     # Train agent with PPO rollouts.
     train_logger = CsvLogger(os.path.join(FLAGS.save_dir, 'train.csv'))
     eval_logger = CsvLogger(os.path.join(FLAGS.save_dir, 'eval.csv'))
     first_time = time.time()
     last_time = time.time()
-
-    # PPO training loop
-    rollout_rng = jax.random.PRNGKey(FLAGS.seed + 1)
-    total_env_steps = 0
-    
-    # 计算需要的rollout数量
-    total_rollouts = FLAGS.online_steps // FLAGS.rollout_length
     
 
     # Offline Training
@@ -402,15 +439,31 @@ def main(_):
         if i % FLAGS.save_interval_offline == 0:
             save_agent(agent, FLAGS.save_dir, i)
 
+    
+    rollout_rng = jax.random.PRNGKey(FLAGS.seed + 1)
+
+    # 重置优化器，使用分别设置的学习率，及actor的可调学习率    
+    agent, agent_txs = reset_tx(agent, config)
+    print('reset tx done')
+
+    # Value Training
+    value_rollouts = (FLAGS.value_steps - 1) // FLAGS.rollout_length + 1
+
+    # PPO training
+    online_rollouts = (FLAGS.online_steps - 1) // FLAGS.rollout_length + 1
+    
+    total_env_steps = FLAGS.offline_steps
+    total_rollouts = value_rollouts + online_rollouts
 
     # Online Training
-    eval_nums = 0
-    log_nums = 0
-    save_nums = 0
-    for rollout_idx in tqdm.tqdm(range(total_rollouts), smoothing=0.1, dynamic_ncols=True):
+    eval_nums = total_env_steps // FLAGS.eval_interval
+    log_nums = total_env_steps // FLAGS.log_interval
+    save_nums = total_env_steps // FLAGS.save_interval
+    for rollout_idx in tqdm.tqdm(range(1, total_rollouts + 1), smoothing=0.1, dynamic_ncols=True):
+        train_online = rollout_idx > value_rollouts
         # Evaluate agent.
-        if FLAGS.eval_interval != 0 and (total_env_steps // FLAGS.eval_interval > eval_nums or rollout_idx == 0):
-            eval_nums += 1
+        if FLAGS.eval_interval != 0 and (total_env_steps // FLAGS.eval_interval > eval_nums) and train_online:
+            eval_nums = total_env_steps // FLAGS.eval_interval
             renders = []
             eval_metrics = {}
             eval_info, trajs, cur_renders = evaluate(
@@ -442,13 +495,14 @@ def main(_):
         # 使用rollout更新agent
         rollout_rng, update_rng = jax.random.split(rollout_rng)
         agent, update_info = update_agent_with_rollout(
-            agent, rollout_data, config, update_rng
+            agent, rollout_data, config, update_rng, value_only=not train_online, agent_txs=agent_txs
         )
+        print('value loss = ', update_info['value/value_loss'])  # xxx
+        print('lr = ', agent_txs['actor'].lr)  # xxx
 
         # Log metrics.
-        # if total_env_steps % FLAGS.log_interval == 0 or rollout_idx == 0 or log_nums == 0:
-        if FLAGS.log_interval != 0 and (total_env_steps // FLAGS.log_interval > log_nums or rollout_idx == 0):
-            log_nums += 1
+        if FLAGS.log_interval != 0 and (total_env_steps // FLAGS.log_interval > log_nums):
+            log_nums = total_env_steps // FLAGS.log_interval
             train_metrics = {f'online_training/{k}': v for k, v in update_info.items()}
             
             # Add episode metrics
@@ -466,8 +520,8 @@ def main(_):
 
 
         # Save agent.
-        if FLAGS.save_interval != 0 and (total_env_steps // FLAGS.save_interval > save_nums):
-            save_nums += 1
+        if FLAGS.save_interval != 0 and (total_env_steps // FLAGS.save_interval > save_nums) and train_online:
+            save_nums = total_env_steps // FLAGS.save_interval
             save_agent(agent, FLAGS.save_dir, total_env_steps)
 
     train_logger.close()

@@ -134,7 +134,7 @@ class TrainState(flax.struct.PyTreeNode):
             **kwargs,
         )
 
-    def apply_loss_fn(self, loss_fn):
+    def apply_loss_fn(self, loss_fn, grad_normalize=None):
         """Apply the loss function and return the updated state and info.
 
         It additionally computes the gradient statistics and adds them to the dictionary.
@@ -162,6 +162,10 @@ class TrainState(flax.struct.PyTreeNode):
                 'grad/norm': final_grad_norm,
             }
         )
+
+        if grad_normalize is not None:
+            grads = jax.tree_util.tree_map(lambda x: x / grad_normalize, grads)
+            print('grad normalized')
 
         return self.apply_gradients(grads=grads), info
 
