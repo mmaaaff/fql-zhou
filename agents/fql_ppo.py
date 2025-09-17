@@ -510,9 +510,8 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         #     network_tx = ManualLRWrapper(optax.adam, lr=config['lr'])
         # else:
         #     network_tx = optax.adam(learning_rate=config['lr_value'])
-        network_tx = optax.adam(learning_rate=config['lr'] * 10)
+        network_tx = optax.adam(learning_rate=config['lr'] * 10)  # note
         network_params = network_def.init(init_rng, **network_args)['params']
-        # todo: network = TrainState.create(network_def, network_params, tx=network_tx, grad_normalize=config['grad_norm'])
         network = TrainState.create(network_def, network_params, tx=network_tx)
 
         # 初始化目标网络
@@ -546,21 +545,21 @@ def get_config():
             layer_norm=True,  # 是否使用layer normalization
             actor_layer_norm=False,  # Actor是否使用layer normalization
             p_mix=0.93,  # Flow混合程度
-            compress_coef=0.01,  # 维持双action的接近性
+            compress_coef=0.03,  # 维持双action的接近性 # xxx
             
             # 训练参数  
-            lr=1e-6,  # 学习率
-            lr_value=3e-4,  # 价值网络学习率
+            lr=3e-5,  # 学习率  # xxx
+            lr_value=3e-4,  # 价值网络学习率  # xxx
             batch_size=256,  # 批次大小
-            grad_norm=1.0,  # 梯度范数
+            grad_norm=1.0,  # 梯度范数  # xxx
             
             # PPO参数
             clip_epsilon=0.2,  # PPO clip参数
             value_loss_coef=1,  # 价值损失系数
             gae_lambda=0.95,  # GAE参数
             entropy_coef=0.0005,  # 熵正则化系数
-            desired_KL=0.01,  # 期望KL值
-            adaptive_lr=True,  # PPO时是否依据KL散度自适应调整学习率
+            desired_KL=0.01,  # 期望KL值  # xxx
+            adaptive_lr=True,  # PPO时是否依据KL散度自适应调整学习率  # xxx
             
             # Q-learning参数
             discount=0.99,  # 折扣因子

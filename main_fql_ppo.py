@@ -293,9 +293,13 @@ def update_agent_with_rollout(agent, rollout_data, config, rng, value_only=False
                 KL = float(np.mean(minibatch['old_log_probs'] - np.array(current_log_probs)))
                 if KL > 1.5 * config['desired_KL']:
                     new_lr = agent_txs['actor'].lr * 0.9
+                    agent_txs['actor'].lr = min(max(new_lr, 1e-7), 1e-5)
                 elif KL < 0.5 * config['desired_KL']:
                     new_lr = agent_txs['actor'].lr * 1.1
-                agent_txs['actor'].lr = min(max(new_lr, 1e-7), 1e-5)
+                    agent_txs['actor'].lr = min(max(new_lr, 1e-7), 1e-5)
+                    
+                all_metrics['lr'] = agent_txs['actor'].lr
+                all_metrics['KL'] = KL
 
             # 更新agent
             rng, update_rng = jax.random.split(rng)
@@ -308,8 +312,6 @@ def update_agent_with_rollout(agent, rollout_data, config, rng, value_only=False
             if start_idx + FLAGS.minibatch_size >= rollout_length:
                 all_metrics.update(update_info)
             
-            all_metrics['lr'] = agent_txs['actor'].lr
-            all_metrics['KL'] = KL
     
     return agent, all_metrics
 

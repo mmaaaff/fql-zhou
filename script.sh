@@ -1,5 +1,5 @@
 export WANDB_MODE=offline
-export CUDA_VISIBLE_DEVICES=1
+export CUDA_VISIBLE_DEVICES=2
 
 export MUJOCO_GL=egl
 export PYOPENGL_PLATFORM=egl
