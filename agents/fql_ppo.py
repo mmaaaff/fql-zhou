@@ -510,7 +510,7 @@ class FQLPPOAgent(flax.struct.PyTreeNode):
         #     network_tx = ManualLRWrapper(optax.adam, lr=config['lr'])
         # else:
         #     network_tx = optax.adam(learning_rate=config['lr_value'])
-        network_tx = optax.adam(learning_rate=config['lr'] * 10)  # note
+        network_tx = optax.adam(learning_rate=config['lr_offline'])  # note
         network_params = network_def.init(init_rng, **network_args)['params']
         network = TrainState.create(network_def, network_params, tx=network_tx)
 
@@ -548,14 +548,15 @@ def get_config():
             compress_coef=0.03,  # 维持双action的接近性 # xxx
             
             # 训练参数  
-            lr=3e-5,  # 学习率  # xxx
+            lr_offline=3e-5,  # offline学习率  # xxx
+            lr=3e-6,  # 学习率  # xxx
             lr_value=3e-4,  # 价值网络学习率  # xxx
             batch_size=256,  # 批次大小
-            grad_norm=1.0,  # 梯度范数  # xxx
+            grad_norm=None,  # 梯度范数  # xxx
             
             # PPO参数
             clip_epsilon=0.2,  # PPO clip参数
-            value_loss_coef=1,  # 价值损失系数
+            value_loss_coef=0.01,  # 价值损失系数  # xxx
             gae_lambda=0.95,  # GAE参数
             entropy_coef=0.0005,  # 熵正则化系数
             desired_KL=0.01,  # 期望KL值  # xxx

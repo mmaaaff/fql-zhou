@@ -1,9 +1,9 @@
 export WANDB_MODE=offline
-export CUDA_VISIBLE_DEVICES=2
+export CUDA_VISIBLE_DEVICES=0
 
 export MUJOCO_GL=egl
 export PYOPENGL_PLATFORM=egl
-export EGL_DEVICE_ID=0
+export EGL_DEVICE_ID="$CUDA_VISIBLE_DEVICES"
 
 
 # FQL-PPO
@@ -12,14 +12,14 @@ python main_fql_ppo.py \
   --env_name=antsoccer-arena-navigate-singletask-v0 \
   --offline_steps=1000000 \
   --value_steps=400000 \
-  --online_steps=25600000 \
+  --online_steps=2000000 \
   --rollout_length=8192 \
   --ppo_epochs=10 \
   --minibatch_size=256 \
   --eval_episodes=50 \
   --agent.discount=0.995 \
   --agent.alpha=10 \
-  # --restore_path=/root/blimber/flowq/fql/exp/fql_ppo/Debug/sd000_20250910_152927 \
+  # --restore_path=/home/blimber/fql/exp/fql_ppo/Debug/sd000_20250910_152927 \
   # --restore_epoch=1000000
 
 # test

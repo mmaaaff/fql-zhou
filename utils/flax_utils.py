@@ -163,9 +163,9 @@ class TrainState(flax.struct.PyTreeNode):
             }
         )
 
-        if grad_normalize is not None:
+        if grad_normalize is not None and grad_norm.astype(jnp.float32) > grad_normalize:
             grads = jax.tree_util.tree_map(lambda x: x / grad_normalize, grads)
-            print('grad normalized')
+            # print('grad normalized')
 
         return self.apply_gradients(grads=grads), info
 
