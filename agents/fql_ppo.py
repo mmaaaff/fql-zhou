@@ -545,7 +545,7 @@ def get_config():
             layer_norm=True,  # 是否使用layer normalization
             actor_layer_norm=False,  # Actor是否使用layer normalization
             p_mix=0.93,  # Flow混合程度
-            compress_coef=0.03,  # 维持双action的接近性 # xxx
+            compress_coef=0.1,  # 维持双action的接近性 # xxx
             
             # 训练参数  
             lr_offline=3e-5,  # offline学习率  # xxx

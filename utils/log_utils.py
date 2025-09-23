@@ -18,18 +18,51 @@ class CsvLogger:
         self.file = None
         self.disallowed_types = (wandb.Image, wandb.Video, wandb.Histogram)
 
-    def log(self, row, step):
+    # def log(self, row, step):
+    #     row['step'] = step
+    #     if self.file is None:
+    #         self.file = open(self.path, 'w')
+    #         if self.header is None:
+    #             self.header = [k for k, v in row.items() if not isinstance(v, self.disallowed_types)]
+    #             self.file.write(','.join(self.header) + '\n')
+    #         filtered_row = {k: v for k, v in row.items() if not isinstance(v, self.disallowed_types)}
+    #         self.file.write(','.join([str(filtered_row.get(k, '')) for k in self.header]) + '\n')
+    #     else:
+    #         filtered_row = {k: v for k, v in row.items() if not isinstance(v, self.disallowed_types)}
+    #         self.file.write(','.join([str(filtered_row.get(k, '')) for k in self.header]) + '\n')
+    #     self.file.flush()
+
+    def log(self, row, step):  # 支持动态扩展表头
         row['step'] = step
+        filtered_row = {k: v for k, v in row.items() if not isinstance(v, self.disallowed_types)}
         if self.file is None:
             self.file = open(self.path, 'w')
             if self.header is None:
-                self.header = [k for k, v in row.items() if not isinstance(v, self.disallowed_types)]
-                self.file.write(','.join(self.header) + '\n')
-            filtered_row = {k: v for k, v in row.items() if not isinstance(v, self.disallowed_types)}
-            self.file.write(','.join([str(filtered_row.get(k, '')) for k in self.header]) + '\n')
+                self.header = list(filtered_row.keys())
+            self.file.write(','.join(self.header) + '\n')
         else:
-            filtered_row = {k: v for k, v in row.items() if not isinstance(v, self.disallowed_types)}
-            self.file.write(','.join([str(filtered_row.get(k, '')) for k in self.header]) + '\n')
+            # 动态扩展表头：发现新键就扩展并重写已存在文件
+            new_keys = [k for k in filtered_row.keys() if k not in self.header]
+            if new_keys:
+                # 先关闭文件，读取旧内容
+                old_path = self.path
+                self.file.close()
+                with open(old_path, 'r') as f:
+                    lines = f.readlines()
+                # 扩展表头
+                self.header.extend(new_keys)
+                # 用新表头重写文件，并为历史行追加空列
+                with open(old_path, 'w') as f:
+                    f.write(','.join(self.header) + '\n')
+                    for line in lines[1:]:
+                        line = line.rstrip('\n')
+                        if new_keys:
+                            line = line + ',' + ','.join([''] * len(new_keys))
+                        f.write(line + '\n')
+                # 重新以追加模式打开
+                self.file = open(self.path, 'a')
+        # 写入当前行
+        self.file.write(','.join([str(filtered_row.get(k, '')) for k in self.header]) + '\n')
         self.file.flush()
 
     def close(self):

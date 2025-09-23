@@ -46,6 +46,7 @@ flags.DEFINE_integer('save_interval', 100000, 'Saving interval.')
 flags.DEFINE_integer('save_interval_offline', 100000, 'Saving interval for offline training.')
 flags.DEFINE_integer('ppo_epochs', 4, 'Number of PPO epochs per rollout.')
 flags.DEFINE_integer('minibatch_size', 256, 'Minibatch size for PPO updates.')
+flags.DEFINE_string('project', 'fql', 'Project name.')
 # 评估与视频
 flags.DEFINE_integer('eval_episodes', 50, 'Number of evaluation episodes.')
 flags.DEFINE_integer('video_episodes', 0, 'Number of video episodes for each task.')
@@ -351,7 +352,8 @@ def reset_tx(agent, config):
 def main(_):
     # Set up logger.
     exp_name = get_exp_name(FLAGS.seed)
-    setup_wandb(project='fql_ppo', group=FLAGS.run_group, name=exp_name, mode="offline", wandb_output_dir=FLAGS.save_dir)
+
+    setup_wandb(project=FLAGS.project, group=FLAGS.run_group, name=exp_name, mode="offline", wandb_output_dir=FLAGS.save_dir)
 
     FLAGS.save_dir = os.path.join(FLAGS.save_dir, wandb.run.project, FLAGS.run_group, exp_name)
     os.makedirs(FLAGS.save_dir, exist_ok=True)

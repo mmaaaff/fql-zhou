@@ -170,7 +170,7 @@ class TrainState(flax.struct.PyTreeNode):
         return self.apply_gradients(grads=grads), info
 
 
-def save_agent(agent, save_dir, epoch):
+def save_agent(agent, save_dir, epoch, remark=None):
     """Save the agent to a file.
 
     Args:
@@ -182,14 +182,14 @@ def save_agent(agent, save_dir, epoch):
     save_dict = dict(
         agent=flax.serialization.to_state_dict(agent),
     )
-    save_path = os.path.join(save_dir, f'params_{epoch}.pkl')
+    save_path = os.path.join(save_dir, f'params_{epoch}{f"_{remark}" if remark else ""}.pkl')
     with open(save_path, 'wb') as f:
         pickle.dump(save_dict, f)
 
     print(f'Saved to {save_path}')
 
 
-def restore_agent(agent, restore_path, restore_epoch):
+def restore_agent(agent, restore_path, restore_epoch, remark=None):
     """Restore the agent from a file.
 
     Args:
@@ -201,7 +201,7 @@ def restore_agent(agent, restore_path, restore_epoch):
 
     assert len(candidates) == 1, f'Found {len(candidates)} candidates: {candidates}'
 
-    restore_path = candidates[0] + f'/params_{restore_epoch}.pkl'
+    restore_path = candidates[0] + f'/params_{restore_epoch}{f"_{remark}" if remark else ""}.pkl'
 
     with open(restore_path, 'rb') as f:
         load_dict = pickle.load(f)

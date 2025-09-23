@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
+from jax import debug
 
 def compute_gae(rewards, values, next_values, dones, gamma=0.99, gae_lambda=0.95):
     """计算Generalized Advantage Estimation (GAE)。
@@ -79,6 +80,57 @@ def compute_ppo_loss(log_probs, old_log_probs, advantages, clip_epsilon=0.2):
     }
     
     return ppo_loss, clip_info
+
+def compute_AWFM_loss(log_probs, old_log_probs, advantages, vel, vel_pred, clip_epsilon=0.2, eps=1e-5):
+    """计算Advantage weighted flow matching loss.
+
+    这里输入的log_probs应当为不传递梯度的版本
+    仅vel_pred传递梯度
+    """
+    r = jnp.exp(log_probs - old_log_probs)
+    sign_A = jnp.sign(advantages)
+
+    # 1. f(r) = g(r) - h(r)
+    g_1 = r * sign_A
+    g_2 = jnp.clip(r, 1 - clip_epsilon, 1 + clip_epsilon) * sign_A
+    g = jnp.minimum(g_1, g_2) * sign_A
+
+    th = 1 + clip_epsilon * sign_A
+    ind = jnp.where(r - 1 - clip_epsilon * sign_A > 0, 1.0, 0.0)
+    h = th * ((ind - 0.5) * sign_A + 0.5)
+
+    f = g - h
+
+    # 2. coef = A_t / pi_t = r_t * A_t / pi_theta
+    # The clipped version: coef = f(r_t) * A_t / pi_theta
+    probs_normalized = jnp.exp(log_probs) / jnp.mean(jnp.exp(log_probs))
+    coef = f * advantages / (probs_normalized + eps)
+    coef = coef / jnp.sum(jnp.abs(coef))
+
+    # debug.print('f = {}', f)  # xxx
+    # debug.print('advantages = {}', advantages)  # xxx
+    # debug.print('probs_normalized = {}', probs_normalized)  # xxx
+    # debug.print('coef = {}', coef)  # xxx
+
+    # 3. Flow matching loss
+    fm_losses = jnp.mean((vel_pred - vel) ** 2, axis=1)
+    awfm_loss = jnp.mean(coef * fm_losses)
+
+    info = {
+        'ratio_mean': r.mean(),
+        'ratio_std': r.std(),
+        'clip_fraction': jnp.mean(jnp.abs(r - 1.0) > clip_epsilon),
+        'advantages_mean': advantages.mean(),
+        'advantages_abs_mean': jnp.mean(jnp.abs(advantages)),
+        'coef_abs_mean': jnp.mean(jnp.abs(coef)),
+        'coef_max': jnp.max(coef),
+        'coef_min': jnp.min(coef),
+        'advantages_std': advantages.std(),
+    }
+    
+    return awfm_loss, info
+
+
 
 
 def compute_entropy_loss(log_probs, old_log_probs):
