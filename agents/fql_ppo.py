@@ -551,6 +551,7 @@ def get_config():
             lr_offline=3e-5,  # offline学习率  # xxx
             lr=3e-6,  # 学习率  # xxx
             lr_value=3e-4,  # 价值网络学习率  # xxx
+            lr_critic=3e-4,  # critic网络学习率  # xxx
             batch_size=256,  # 批次大小
             grad_norm=None,  # 梯度范数  # xxx
             

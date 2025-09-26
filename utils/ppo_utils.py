@@ -81,12 +81,14 @@ def compute_ppo_loss(log_probs, old_log_probs, advantages, clip_epsilon=0.2):
     
     return ppo_loss, clip_info
 
-def compute_AWFM_loss(log_probs, old_log_probs, advantages, vel, vel_pred, clip_epsilon=0.2, eps=1e-5):
+def compute_AWFM_loss(log_probs, old_log_probs, advantages, vel, vel_pred, clip_epsilon=0.2, eps=1e-2):
     """计算Advantage weighted flow matching loss.
 
     这里输入的log_probs应当为不传递梯度的版本
     仅vel_pred传递梯度
     """
+
+    # 带clipping的版本
     r = jnp.exp(log_probs - old_log_probs)
     sign_A = jnp.sign(advantages)
 
@@ -105,7 +107,22 @@ def compute_AWFM_loss(log_probs, old_log_probs, advantages, vel, vel_pred, clip_
     # The clipped version: coef = f(r_t) * A_t / pi_theta
     probs_normalized = jnp.exp(log_probs) / jnp.mean(jnp.exp(log_probs))
     coef = f * advantages / (probs_normalized + eps)
-    coef = coef / jnp.sum(jnp.abs(coef))
+    coef = coef / jnp.mean(jnp.abs(coef))
+
+    # 不带clipping的版本
+    # r = jnp.exp(log_probs - old_log_probs)
+    # old_probs_normalized = jnp.exp(old_log_probs) / jnp.mean(jnp.exp(old_log_probs))
+    # coef = advantages / (old_probs_normalized + eps)
+    # coef = coef / jnp.sum(jnp.abs(coef))
+
+
+
+    # 简化版
+    # r = jnp.exp(log_probs - old_log_probs)
+    # r_clipped = jnp.minimum(r, 1 + clip_epsilon)
+    # coef = r_clipped * jnp.where(advantages > 0, advantages, 0)
+    # coef = coef / jnp.mean(jnp.abs(coef))
+
 
     # debug.print('f = {}', f)  # xxx
     # debug.print('advantages = {}', advantages)  # xxx
@@ -196,23 +213,33 @@ def compute_explained_variance(y_pred, y_true):
 
 
 class ManualLRWrapper:
-    def __init__(self, opt_fn, lr=1e-3):
+    def __init__(self, opt_fn, lr=1e-3, b1=0.9, b2=0.999):
         """
-        优化器的wrapper, 用这个wrapper包装学习率后, 可以方便地手动修改学习率
+        优化器的 wrapper, 可在训练过程中动态修改学习率和 Adam 的 beta 参数
         opt_fn: 一个返回 optax 优化器的函数，比如 optax.adam、optax.sgd
         """
         self.lr = lr
-        self.opt_fn = opt_fn
-        # 使用 inject_hyperparams 包装
-        self.opt = optax.inject_hyperparams(opt_fn)(learning_rate=self.lr)
+        self.b1 = b1
+        self.b2 = b2
+        # 将要动态调整的超参数都写出来
+        self.opt = optax.inject_hyperparams(opt_fn)(
+            learning_rate=self.lr,
+            b1=self.b1,
+            b2=self.b2
+        )
 
     def init(self, params):
         return self.opt.init(params)
 
     def update(self, grads, opt_state, params):
-        # 每次 update 时，用当前 self.lr 覆盖
+        # 每次 update 时用当前的属性覆盖
         return self.opt.update(
             grads, opt_state, params,
-            hyperparams={"learning_rate": self.lr}
+            hyperparams={
+                "learning_rate": self.lr,
+                "b1": self.b1,
+                "b2": self.b2
+            }
         )
+
 

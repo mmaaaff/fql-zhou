@@ -6,6 +6,7 @@ import random
 import time
 
 import jax
+import jax.numpy as jnp
 import optax
 from flax.traverse_util import flatten_dict, unflatten_dict
 import numpy as np
@@ -292,13 +293,14 @@ def update_agent_with_rollout(agent, rollout_data, config, rng, value_only=False
             # 自适应调整学习率
             current_log_probs = agent.compute_log_probs(minibatch['observations'], minibatch['actions'])
             KL = float(np.mean(minibatch['old_log_probs'] - np.array(current_log_probs)))
+            print('KL = ', KL)  # xxx
             if config['adaptive_lr']:
                 if KL > 1.5 * config['desired_KL']:
                     new_lr = agent_txs['actor'].lr * 0.9
-                    agent_txs['actor'].lr = min(max(new_lr, 1e-8), 0)
+                    agent_txs['actor'].lr = jnp.clip(new_lr, 0, 1e-4)
                 elif KL < 0.5 * config['desired_KL']:
                     new_lr = agent_txs['actor'].lr * 1.1
-                    agent_txs['actor'].lr = min(max(new_lr, 1e-8), 0)
+                    agent_txs['actor'].lr = jnp.clip(new_lr, 0, 1e-4)
                     
             all_metrics['lr'] = agent_txs['actor'].lr
             all_metrics['KL'] = KL
@@ -316,10 +318,10 @@ def update_agent_with_rollout(agent, rollout_data, config, rng, value_only=False
 
     return agent, all_metrics
 
-def reset_tx(agent, config):
+def reset_tx(agent, config, offline=False):
     txs = {
         'value': optax.adam(learning_rate=config['lr_value']),
-        'actor': ManualLRWrapper(optax.adam, lr=config['lr']),
+        'actor': ManualLRWrapper(optax.adam, lr=config['lr']) if not offline else optax.adam(learning_rate=config['lr_offline']),
         'other': optax.adam(learning_rate=config['lr_value']),
         # 如需冻结 target_critic，可加：
         # 'frozen': optax.set_to_zero(),
@@ -397,6 +399,8 @@ def main(_):
     # Restore agent.
     if FLAGS.restore_path is not None and FLAGS.restore_remark is None:
         agent = restore_agent(agent, FLAGS.restore_path, FLAGS.restore_epoch, remark=FLAGS.restore_remark)
+        agent, agent_txs = reset_tx(agent, config, offline=True)
+        print('reset tx done')
 
 
     # Train agent with PPO rollouts.
@@ -446,13 +450,14 @@ def main(_):
     
     rollout_rng = jax.random.PRNGKey(FLAGS.seed + 1)
 
-    # 重置优化器，使用分别设置的学习率，及actor的可调学习率    
-    agent, agent_txs = reset_tx(agent, config)
-    print('reset tx done')
-
+    # 重置优化器，使用分别设置的学习率，及actor的可调学习率
+    agent, agent_txs = reset_tx(agent, config, offline=False)
+    
     # Restore agent.  # todo
     if FLAGS.restore_path is not None and FLAGS.restore_remark is not None:
-        agent = restore_agent(agent, FLAGS.restore_path, FLAGS.restore_epoch, remark=FLAGS.restore_remark)
+        agent = restore_agent(agent, FLAGS.restore_path, FLAGS.restore_epoch, remark=FLAGS.restore_remark)        
+    agent, agent_txs = reset_tx(agent, config, offline=False)  # 重新重置，避免恢复时ManualLRWrapper被覆盖
+    print('reset tx done')
 
     # Value Training
     value_rollouts = (FLAGS.value_steps - 1) // FLAGS.rollout_length + 1

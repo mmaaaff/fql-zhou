@@ -124,10 +124,12 @@ class FQLAWFMAgent(flax.struct.PyTreeNode):
         # 计算当前策略的log概率
         current_log_probs = self.network.select('flow_policy')(
             batch['observations'],
-            params=None,
+            params=grad_params,
             compute_logprobs=True,
             compound_actions=batch['actions']
         )
+
+        current_log_probs_nograd = jax.lax.stop_gradient(current_log_probs)
 
         # 随机产生 x_0 和 t, 并计算 vel 和 vel_pred
         batch_size, action_dim = batch['actions'].shape
@@ -147,12 +149,13 @@ class FQLAWFMAgent(flax.struct.PyTreeNode):
         )
 
         # AWFM loss
-        awfm_loss, awfm_info = compute_AWFM_loss(current_log_probs, batch['old_log_probs'], batch['advantages'], vel, vel_pred, self.config['clip_epsilon'])
+        awfm_loss, awfm_info = compute_AWFM_loss(current_log_probs_nograd, batch['old_log_probs'], batch['advantages'], vel, vel_pred, self.config['clip_epsilon'])
 
         # Entropy loss
         entropy_loss = compute_entropy_loss(current_log_probs, batch['old_log_probs'])
 
-        total_loss = awfm_loss + entropy_coef * entropy_loss
+        total_loss = self.config['awfm_coef'] * awfm_loss + entropy_coef * entropy_loss
+        # total_loss = 0*total_loss
         
         # 合并统计信息
         info = {
@@ -573,6 +576,7 @@ def get_config():
             entropy_coef=0.0005,  # 熵正则化系数
             desired_KL=0.01,  # 期望KL值  # xxx
             adaptive_lr=True,  # AWFM时是否依据KL散度自适应调整学习率  # xxx
+            awfm_coef=1.0,  # AWFM损失系数  # xxx
             
             # Q-learning参数
             discount=0.99,  # 折扣因子
